@@ -43,6 +43,20 @@ button.alt{background:#4b5563}
     <button class="alt" id="clean">Delete selfies older than 60 days</button></div>
   <div class="card"><h2>Monthly report</h2>
     <input id="month" type="month"><button id="csv">Download Excel (CSV)</button></div>
+  <div class="card"><h2>Salary rate</h2>
+    <select id="sStaff"></select>
+    <select id="sType"><option value="duty">Per duty (shift)</option><option value="month">Monthly salary</option></select>
+    <input id="sAmount" type="number" inputmode="decimal" placeholder="Amount ₹">
+    <button id="saveSalary">Save salary</button></div>
+  <div class="card"><h2>Expenses &amp; advances</h2>
+    <select id="eStaff"></select>
+    <select id="eKind"><option value="advance">Advance (cut from salary)</option><option value="deduction">Deduction / fine (cut)</option><option value="reimburse">Staff spent own money (add)</option><option value="site">Site expense (not in salary)</option></select>
+    <input id="eAmount" type="number" inputmode="decimal" placeholder="Amount ₹">
+    <input id="eDate" type="date"><input id="eNote" placeholder="Note">
+    <button id="addExp">Add entry</button></div>
+  <div class="card"><h2>Salary sheet</h2>
+    <input id="payMonth" type="month"><button id="showPay">Show</button>
+    <div id="pay"></div><button id="payCsv">Download salary sheet (CSV)</button></div>
   <div class="card"><h2>Add staff</h2>
     <input id="nName" placeholder="Name">
     <input id="nPhone" inputmode="numeric" placeholder="10-digit mobile number">
@@ -61,7 +75,7 @@ button.alt{background:#4b5563}
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,createUserWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,limit,writeBatch,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getFirestore,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,limit,writeBatch,addDoc,deleteDoc,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {firebaseConfig,ADMIN_EMAIL} from "./firebase-config.js";
 
 const app=initializeApp(firebaseConfig), auth=getAuth(app), db=getFirestore(app);
@@ -170,6 +184,7 @@ function line(parent,text,cls,btn){
 }
 async function loadAdmin(){
   const staff=await allStaff(), now=Date.now();
+  fillStaff(staff);
   // Before 5 AM the duty date is still yesterday
   const date=ymd(now-5*3600000), prev=ymd(Date.parse(date)-DAY);
   const recs=await records(prev,date);
@@ -254,7 +269,6 @@ $("csv").onclick=run(async()=>{
   const days=new Date(Date.UTC(y,mo,0)).getUTCDate();
   const dates=Array.from({length:days},(_,i)=>m+"-"+String(i+1).padStart(2,"0"));
   const recs=await records(dates[0],dates[days-1]), staff=await allStaff();
-  const q=v=>'"'+String(v).replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"';
   const rows=[["Name","Mobile",...dates.map((_,i)=>i+1),"Present","Late","Absent","No check-out","Day shifts","Night shifts","Total duties","Double duty days"]];
   for(const s of staff){
     const n={P:0,L:0,A:0};let miss=0,day=0,night=0,dbl=0;
@@ -278,9 +292,85 @@ $("csv").onclick=run(async()=>{
     });
     rows.push([s.name,s.phone,...cells,n.P,n.L,n.A,miss,day,night,day+night,dbl]);
   }
+  download("attendance-"+m+".csv",rows);
+});
+
+function download(name,rows){
+  const q=v=>'"'+(typeof v==="number"?String(v):String(v).replace(/"/g,'""').replace(/^[=+\-@]/,"'$&"))+'"';
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(q).join(",")).join("\r\n")],{type:"text/csv"}));
-  a.download="attendance-"+m+".csv";a.click();
+  a.download=name;a.click();
+}
+
+// Salary and expenses (admin only)
+const rupees=n=>"₹"+n.toLocaleString("en-IN");
+const bounds=m=>{const [y,mo]=m.split("-").map(Number), days=new Date(Date.UTC(y,mo,0)).getUTCDate();return {days,from:m+"-01",to:m+"-"+days}};
+const expenses=async(from,to)=>(await getDocs(query(collection(db,"expenses"),where("date",">=",from),where("date","<=",to)))).docs
+  .map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.date.localeCompare(b.date));
+function fillStaff(staff){
+  for(const [id,first] of [["sStaff","Select staff"],["eStaff","General (no staff)"]]){
+    const el=$(id), old=el.value;
+    el.replaceChildren(new Option(first,""),...staff.map(s=>new Option(s.name+" · "+s.phone,s.id)));
+    el.value=old;
+  }
+}
+$("sStaff").onchange=run(async()=>{
+  const x=$("sStaff").value?(await getDoc(doc(db,"salary",$("sStaff").value))).data():null;
+  $("sType").value=x?x.type:"duty";$("sAmount").value=x?x.amount:"";
+});
+$("saveSalary").onclick=run(async()=>{
+  const id=$("sStaff").value, amount=Number($("sAmount").value);
+  if(!id||!(amount>0))throw new Error("Select staff and enter the amount");
+  await setDoc(doc(db,"salary",id),{type:$("sType").value,amount});
+  say("Salary saved");
+});
+$("addExp").onclick=run(async()=>{
+  const uid=$("eStaff").value, kind=$("eKind").value, amount=Number($("eAmount").value), date=$("eDate").value;
+  if(!(amount>0)||!date)throw new Error("Enter amount and date");
+  if(kind!=="site"&&!uid)throw new Error("Select the staff member");
+  await addDoc(collection(db,"expenses"),{uid,kind,amount,date,note:$("eNote").value.trim()});
+  $("eAmount").value=$("eNote").value="";
+  if($("payMonth").value===date.slice(0,7))await showPay();
+  say("Entry added");
+});
+async function payroll(){
+  const m=$("payMonth").value;if(!m)throw new Error("Select a month");
+  const {days,from,to}=bounds(m), staff=await allStaff(), recs=await records(from,to), exp=await expenses(from,to);
+  const rates=new Map((await getDocs(collection(db,"salary"))).docs.map(d=>[d.id,d.data()]));
+  const list=[];
+  for(const s of staff){
+    const mine=[...recs.values()].filter(r=>r.uid===s.id), own=exp.filter(e=>e.uid===s.id&&e.kind!=="site");
+    if(!s.active&&!mine.length&&!own.length)continue;
+    const sum=k=>own.filter(e=>e.kind===k).reduce((t,e)=>t+e.amount,0);
+    const x=rates.get(s.id), duties=mine.length;
+    const gross=x?Math.round(x.type==="month"?x.amount*duties/days:x.amount*duties):0;
+    const add=sum("reimburse"), advance=sum("advance"), cut=sum("deduction");
+    list.push({s,x,duties,gross,add,advance,cut,net:gross+add-advance-cut,
+      noOut:mine.filter(r=>!r.outAt&&Date.now()-r.inAt.toMillis()>18*3600000).length});
+  }
+  return {m,staff,exp,list};
+}
+const KIND={advance:"Advance",deduction:"Deduction",reimburse:"Reimbursement",site:"Site expense"};
+async function showPay(){
+  const {staff,exp,list}=await payroll(), box=$("pay");box.textContent="";
+  for(const p of list)line(box,p.s.name+" · "+p.duties+" duties · salary "+rupees(p.gross)+(p.x?"":" (rate not set)")+
+    " · add "+rupees(p.add)+" · advance "+rupees(p.advance)+" · cut "+rupees(p.cut)+" · PAY "+rupees(p.net)+
+    (p.noOut?" · "+p.noOut+" without check-out":""));
+  line(box,"Total to pay: "+rupees(list.reduce((t,p)=>t+p.net,0)));
+  line(box,"Site expenses: "+rupees(exp.filter(e=>e.kind==="site").reduce((t,e)=>t+e.amount,0)));
+  for(const e of exp){
+    const s=staff.find(s=>s.id===e.uid), b=document.createElement("button");b.textContent="Delete";
+    b.onclick=run(async()=>{if(!confirm("Delete this entry?"))return;await deleteDoc(doc(db,"expenses",e.id));await showPay()});
+    line(box,e.date+" · "+(s?s.name:"General")+" · "+KIND[e.kind]+" "+rupees(e.amount)+(e.note?" · "+e.note:""),"",b);
+  }
+}
+$("showPay").onclick=run(showPay);
+$("payCsv").onclick=run(async()=>{
+  const {m,staff,exp,list}=await payroll();
+  download("salary-"+m+".csv",[["Name","Mobile","Salary type","Rate","Duties","Salary","Reimbursement","Advance","Deduction","Net pay","No check-out"],
+    ...list.map(p=>[p.s.name,p.s.phone,p.x?p.x.type==="month"?"Monthly":"Per duty":"Not set",p.x?p.x.amount:0,p.duties,p.gross,p.add,p.advance,p.cut,p.net,p.noOut]),
+    [],["Date","Name","Type","Amount","Note"],
+    ...exp.map(e=>{const s=staff.find(s=>s.id===e.uid);return [e.date,s?s.name:"General",KIND[e.kind],e.amount,e.note]})]);
 });
 
 $("loginBtn").onclick=run(async()=>{await signInWithEmailAndPassword(auth,email($("user").value.trim()),$("pin").value)});
@@ -289,7 +379,7 @@ onAuthStateChanged(auth,u=>run(async()=>{
   $("login").hidden=!!u;$("logout").hidden=!u;$("staffView").hidden=$("adminView").hidden=true;
   if(!u)return;
   uid=u.uid;
-  if(u.email===ADMIN_EMAIL){$("month").value=ymd(Date.now()).slice(0,7);$("day").value=ymd(Date.now());$("adminView").hidden=false;await loadAdmin();return}
+  if(u.email===ADMIN_EMAIL){$("month").value=ymd(Date.now()).slice(0,7);$("day").value=$("eDate").value=ymd(Date.now());$("payMonth").value=ymd(Date.now()).slice(0,7);$("adminView").hidden=false;await loadAdmin();return}
   me=(await getDoc(doc(db,"staff",uid))).data();
   if(!me||!me.active){await signOut(auth);throw new Error("Account not active. Contact admin")}
   $("staffView").hidden=false;await loadStaff();
