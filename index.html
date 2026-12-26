@@ -103,11 +103,13 @@ let me,uid,open;
 async function loadStaff(){
   const now=Date.now(), date=shiftDate(now,shiftAt(now));
   $("hello").textContent=me.name;
-  const get=async d=>(await getDoc(doc(db,"attendance",uid+"_"+d))).data();
+  const get=async(d,sh)=>(await getDoc(doc(db,"attendance",uid+"_"+d+"_"+sh))).data();
   // getDoc on a missing record is allowed because the rule checks the ID
-  const cur=await get(date), prev=await get(ymd(Date.parse(date)-DAY));
-  open=[cur,prev].find(r=>r&&r.inAt&&!r.outAt&&now-r.inAt.toMillis()<18*3600000);
-  $("status").textContent=cur?"Date "+date+": in "+hm(cur.inAt)+", out "+hm(cur.outAt):
+  const y=ymd(Date.parse(date)-DAY);
+  const all=(await Promise.all([get(y,"day"),get(y,"night"),get(date,"day"),get(date,"night")])).filter(r=>r&&r.inAt);
+  open=all.filter(r=>!r.outAt&&now-r.inAt.toMillis()<18*3600000).pop();
+  const done=all.filter(r=>r.date===date), cur=done.find(r=>r.shift===shiftAt(now));
+  $("status").textContent=done.length?"Date "+date+": "+done.map(r=>r.shift+" in "+hm(r.inAt)+", out "+hm(r.outAt)).join(" | "):
     open?"Checked in "+hm(open.inAt):"Not checked in for "+date;
   $("inBtn").hidden=!!cur||!!open;
   $("outBtn").hidden=!open;
@@ -144,11 +146,12 @@ async function punch(type){
   const img=await selfie(type==="in"?"CHECK IN":"CHECK OUT",await atSite());
   const g=await atSite();
   const now=Date.now(), shift=shiftAt(now);
-  const date=type==="in"?shiftDate(now,shift):open.date, id=uid+"_"+date;
+  const date=type==="in"?shiftDate(now,shift):open.date, duty=type==="in"?shift:open.shift;
+  const id=uid+"_"+date+"_"+duty;
   const batch=writeBatch(db);
   if(type==="in")batch.set(doc(db,"attendance",id),{uid,date,shift,inAt:serverTimestamp(),inDist:g.d});
   else batch.update(doc(db,"attendance",id),{outAt:serverTimestamp(),outDist:g.d});
-  batch.set(doc(db,"selfies",id+"_"+type),{uid,date,type,img,lat:g.lat,lng:g.lng,acc:g.acc,at:serverTimestamp()});
+  batch.set(doc(db,"selfies",id+"_"+type),{uid,date,shift:duty,type,img,lat:g.lat,lng:g.lng,acc:g.acc,at:serverTimestamp()});
   await batch.commit();
   await loadStaff();say(type==="in"?"Checked in":"Checked out");
 }
@@ -158,7 +161,7 @@ $("outBtn").onclick=run(()=>punch("out"));
 const allStaff=async()=>(await getDocs(collection(db,"staff"))).docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
 const records=async(from,to)=>{
   const s=await getDocs(query(collection(db,"attendance"),where("date",">=",from),where("date","<=",to)));
-  return new Map(s.docs.map(d=>d.data()).filter(valid).map(r=>[r.uid+"_"+r.date,r]));
+  return new Map(s.docs.map(d=>d.data()).filter(valid).map(r=>[r.uid+"_"+r.date+"_"+r.shift,r]));
 };
 function line(parent,text,cls,btn){
   const d=document.createElement("div");d.className="row";
@@ -174,12 +177,15 @@ async function loadAdmin(){
   $("today").textContent="";$("list").textContent="";
   for(const s of staff){
     if(s.active){
-      const r=recs.get(s.id+"_"+date), old=recs.get(s.id+"_"+prev);
-      let m=mark(r,date,r?r.shift:"night");if(date<s.joined)m="";
+      const rs=["day","night"].map(sh=>recs.get(s.id+"_"+date+"_"+sh)).filter(Boolean);
+      const old=recs.get(s.id+"_"+prev+"_night");
+      let m=rs.length?(rs.some(r=>mark(r,date,r.shift)==="L")?"L":"P"):mark(null,date,"night");
+      if(date<s.joined)m="";
       if(m)n[m]++;
       let text=s.name+" · "+({P:"Present",L:"Late",A:"Absent","":"Not checked in"})[m];
-      if(r)text+=" ("+r.shift+") "+hm(r.inAt)+" to "+hm(r.outAt);
-      else if(old&&old.shift==="night"&&!old.outAt)text+=" (still on last night's duty)";
+      if(rs.length>1)text+=" · DOUBLE DUTY";
+      for(const r of rs)text+=" ("+r.shift+") "+hm(r.inAt)+" to "+hm(r.outAt);
+      if(!rs.length&&old&&!old.outAt)text+=" (still on last night's duty)";
       line($("today"),text,m);
     }
     const b=document.createElement("button");b.textContent=s.active?"Disable":"Enable";
@@ -209,15 +215,15 @@ async function showPhoto(box,id){
 $("showDay").onclick=run(async()=>{
   const d=$("day").value, staff=await allStaff(), recs=await records(d,d);
   $("photos").textContent="";
-  for(const s of staff){
-    const r=recs.get(s.id+"_"+d);if(!r)continue;
+  for(const s of staff)for(const sh of ["day","night"]){
+    const r=recs.get(s.id+"_"+d+"_"+sh);if(!r)continue;
     const box=document.createElement("div"), w=document.createElement("span");
     for(const type of r.outAt?["in","out"]:["in"]){
       const b=document.createElement("button");b.textContent=type==="in"?"In "+hm(r.inAt):"Out "+hm(r.outAt);
-      b.onclick=run(()=>showPhoto(box,s.id+"_"+d+"_"+type));
+      b.onclick=run(()=>showPhoto(box,s.id+"_"+d+"_"+sh+"_"+type));
       w.append(b," ");
     }
-    line($("photos"),s.name,"",w);$("photos").append(box);
+    line($("photos"),s.name+" ("+sh+")","",w);$("photos").append(box);
   }
   if(!$("photos").firstChild)$("photos").textContent="No attendance on this date";
 });
@@ -249,18 +255,28 @@ $("csv").onclick=run(async()=>{
   const dates=Array.from({length:days},(_,i)=>m+"-"+String(i+1).padStart(2,"0"));
   const recs=await records(dates[0],dates[days-1]), staff=await allStaff();
   const q=v=>'"'+String(v).replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"';
-  const rows=[["Name","Mobile",...dates.map((_,i)=>i+1),"Present","Late","Absent","No check-out","Day shifts","Night shifts"]];
+  const rows=[["Name","Mobile",...dates.map((_,i)=>i+1),"Present","Late","Absent","No check-out","Day shifts","Night shifts","Total duties","Double duty days"]];
   for(const s of staff){
-    const n={P:0,L:0,A:0};let miss=0,day=0,night=0;
+    const n={P:0,L:0,A:0};let miss=0,day=0,night=0,dbl=0;
     const cells=dates.map(d=>{
-      const r=recs.get(s.id+"_"+d);
-      if(!r&&(d<s.joined||!s.active))return "";
-      if(r)r.shift==="day"?day++:night++;
-      const k=mark(r,d,r?r.shift:"night");if(k)n[k]++;
-      if(r&&!r.outAt&&Date.now()-r.inAt.toMillis()>18*3600000)miss++;
-      return r?k+" "+(r.shift==="day"?"D ":"N ")+hm(r.inAt)+"-"+hm(r.outAt):k;
+      const rs=["day","night"].map(sh=>recs.get(s.id+"_"+d+"_"+sh)).filter(Boolean);
+      if(!rs.length){
+        if(d<s.joined||!s.active)return "";
+        const k=mark(null,d,"night");if(k)n[k]++;
+        return k;
+      }
+      if(rs.length>1)dbl++;
+      let late=false;
+      const text=rs.map(r=>{
+        r.shift==="day"?day++:night++;
+        const k=mark(r,d,r.shift);if(k==="L"){late=true;n.L++}
+        if(!r.outAt&&Date.now()-r.inAt.toMillis()>18*3600000)miss++;
+        return k+" "+(r.shift==="day"?"D ":"N ")+hm(r.inAt)+"-"+hm(r.outAt);
+      }).join(" / ");
+      n.P++;
+      return text;
     });
-    rows.push([s.name,s.phone,...cells,n.P+n.L,n.L,n.A,miss,day,night]);
+    rows.push([s.name,s.phone,...cells,n.P,n.L,n.A,miss,day,night,day+night,dbl]);
   }
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(q).join(",")).join("\r\n")],{type:"text/csv"}));
