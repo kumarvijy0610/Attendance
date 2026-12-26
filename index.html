@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>MLUG Attendance</title>
+<title>MLUJ Attendance</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:0;padding:16px;background:#f3f4f6;color:#111}
 main{max-width:520px;margin:auto}
@@ -20,7 +20,7 @@ button.alt{background:#4b5563}
 .ph{width:100%;border-radius:8px;margin:6px 0}
 #msg{position:sticky;top:0;background:#fef3c7;padding:10px;border-radius:8px}
 </style></head><body><main>
-<h1>MLUG MCD PARKING</h1>
+<h1>MLUJ MCD PARKING</h1>
 <p id="msg" hidden></p>
 
 <section id="login" class="card">
@@ -47,7 +47,6 @@ button.alt{background:#4b5563}
     <input id="nName" placeholder="Name">
     <input id="nPhone" inputmode="numeric" placeholder="10-digit mobile number">
     <input id="nPin" inputmode="numeric" placeholder="PIN (6+ digits)">
-    <select id="nShift"><option value="day">Day 8AM-8PM</option><option value="night">Night 8PM-8AM</option></select>
     <button id="add">Add staff</button></div>
   <div class="card"><h2>Staff</h2><div id="list"></div></div>
   <div class="card"><h2>Parking location</h2><p id="siteInfo"></p>
@@ -75,6 +74,8 @@ const email=u=>u.includes("@")?u:u+"@mluj.app";
 const IST=330*60000, DAY=86400000, GRACE=30;
 const ymd=ms=>new Date(ms+IST).toISOString().slice(0,10);
 const startMs=(date,shift)=>Date.parse(date+(shift==="day"?"T08:00:00+05:30":"T20:00:00+05:30"));
+// Rotational shifts: check-in from 5 AM to 4:59 PM is day duty, otherwise night duty
+const shiftAt=ms=>{const h=new Date(ms+IST).getUTCHours();return h>=5&&h<17?"day":"night"};
 // Night shift check-in before 2 PM belongs to the previous date
 const shiftDate=(ms,shift)=>ymd(shift==="night"&&new Date(ms+IST).getUTCHours()<14?ms-DAY:ms);
 const hm=t=>t?new Date(t.toMillis()+IST).toISOString().slice(11,16):"-";
@@ -83,7 +84,7 @@ const mark=(r,date,shift)=>{
   if(r&&r.inAt)return r.inAt.toMillis()>=late+60000?"L":"P";
   return Date.now()>late?"A":"";
 };
-const valid=r=>r.inAt&&shiftDate(r.inAt.toMillis(),r.shift)===r.date;
+const valid=r=>r.inAt&&shiftAt(r.inAt.toMillis())===r.shift&&shiftDate(r.inAt.toMillis(),r.shift)===r.date;
 
 const position=()=>new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(p=>ok(p.coords),
   ()=>no(new Error("Allow location access and try again")),{enableHighAccuracy:true,timeout:20000,maximumAge:0}));
@@ -100,8 +101,8 @@ async function atSite(){
 
 let me,uid,open;
 async function loadStaff(){
-  const now=Date.now(), date=shiftDate(now,me.shift);
-  $("hello").textContent=me.name+" ("+me.shift+" shift)";
+  const now=Date.now(), date=shiftDate(now,shiftAt(now));
+  $("hello").textContent=me.name;
   const get=async d=>(await getDoc(doc(db,"attendance",uid+"_"+d))).data();
   // getDoc on a missing record is allowed because the rule checks the ID
   const cur=await get(date), prev=await get(ymd(Date.parse(date)-DAY));
@@ -142,9 +143,10 @@ async function punch(type){
   await atSite();
   const img=await selfie(type==="in"?"CHECK IN":"CHECK OUT",await atSite());
   const g=await atSite();
-  const date=type==="in"?shiftDate(Date.now(),me.shift):open.date, id=uid+"_"+date;
+  const now=Date.now(), shift=shiftAt(now);
+  const date=type==="in"?shiftDate(now,shift):open.date, id=uid+"_"+date;
   const batch=writeBatch(db);
-  if(type==="in")batch.set(doc(db,"attendance",id),{uid,date,shift:me.shift,inAt:serverTimestamp(),inDist:g.d});
+  if(type==="in")batch.set(doc(db,"attendance",id),{uid,date,shift,inAt:serverTimestamp(),inDist:g.d});
   else batch.update(doc(db,"attendance",id),{outAt:serverTimestamp(),outDist:g.d});
   batch.set(doc(db,"selfies",id+"_"+type),{uid,date,type,img,lat:g.lat,lng:g.lng,acc:g.acc,at:serverTimestamp()});
   await batch.commit();
@@ -165,22 +167,24 @@ function line(parent,text,cls,btn){
 }
 async function loadAdmin(){
   const staff=await allStaff(), now=Date.now();
-  const recs=await records(ymd(now-DAY),ymd(now));
+  // Before 5 AM the duty date is still yesterday
+  const date=ymd(now-5*3600000), prev=ymd(Date.parse(date)-DAY);
+  const recs=await records(prev,date);
   const n={P:0,L:0,A:0};
   $("today").textContent="";$("list").textContent="";
   for(const s of staff){
     if(s.active){
-      const date=shiftDate(now,s.shift), r=recs.get(s.id+"_"+date);
-      let m=mark(r,date,s.shift);if(date<s.joined)m="";
+      const r=recs.get(s.id+"_"+date), old=recs.get(s.id+"_"+prev);
+      let m=mark(r,date,r?r.shift:"night");if(date<s.joined)m="";
       if(m)n[m]++;
-      line($("today"),s.name+" ("+s.shift+") "+({P:"Present",L:"Late",A:"Absent","":"Not due"})[m]+(r?" · "+hm(r.inAt)+" to "+hm(r.outAt):""),m);
+      let text=s.name+" · "+({P:"Present",L:"Late",A:"Absent","":"Not checked in"})[m];
+      if(r)text+=" ("+r.shift+") "+hm(r.inAt)+" to "+hm(r.outAt);
+      else if(old&&old.shift==="night"&&!old.outAt)text+=" (still on last night's duty)";
+      line($("today"),text,m);
     }
     const b=document.createElement("button");b.textContent=s.active?"Disable":"Enable";
     b.onclick=run(async()=>{await updateDoc(doc(db,"staff",s.id),{active:!s.active});await loadAdmin()});
-    const c=document.createElement("button");c.textContent="Change shift";
-    c.onclick=run(async()=>{await updateDoc(doc(db,"staff",s.id),{shift:s.shift==="day"?"night":"day"});await loadAdmin()});
-    const w=document.createElement("span");w.append(c," ",b);
-    line($("list"),s.name+" · "+s.phone+" · "+s.shift,"",w);
+    line($("list"),s.name+" · "+s.phone,"",b);
   }
   $("summary").textContent="Present "+n.P+" · Late "+n.L+" · Absent "+n.A;
   const site=(await getDoc(doc(db,"settings","site"))).data();
@@ -234,7 +238,7 @@ $("add").onclick=run(async()=>{
   const tmp=initializeApp(firebaseConfig,"tmp"+Date.now());
   try{
     const c=await createUserWithEmailAndPassword(getAuth(tmp),email(phone),pin);
-    await setDoc(doc(db,"staff",c.user.uid),{name,phone,shift:$("nShift").value,active:true,joined:ymd(Date.now())});
+    await setDoc(doc(db,"staff",c.user.uid),{name,phone,active:true,joined:ymd(Date.now())});
   }finally{await deleteApp(tmp)}
   $("nName").value=$("nPhone").value=$("nPin").value="";
   await loadAdmin();say(name+" added");
@@ -245,17 +249,18 @@ $("csv").onclick=run(async()=>{
   const dates=Array.from({length:days},(_,i)=>m+"-"+String(i+1).padStart(2,"0"));
   const recs=await records(dates[0],dates[days-1]), staff=await allStaff();
   const q=v=>'"'+String(v).replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"';
-  const rows=[["Name","Mobile","Shift",...dates.map((_,i)=>i+1),"Present","Late","Absent","No check-out"]];
+  const rows=[["Name","Mobile",...dates.map((_,i)=>i+1),"Present","Late","Absent","No check-out","Day shifts","Night shifts"]];
   for(const s of staff){
-    const n={P:0,L:0,A:0};let miss=0;
+    const n={P:0,L:0,A:0};let miss=0,day=0,night=0;
     const cells=dates.map(d=>{
       const r=recs.get(s.id+"_"+d);
       if(!r&&(d<s.joined||!s.active))return "";
-      const k=mark(r,d,r?r.shift:s.shift);if(k)n[k]++;
+      if(r)r.shift==="day"?day++:night++;
+      const k=mark(r,d,r?r.shift:"night");if(k)n[k]++;
       if(r&&!r.outAt&&Date.now()-r.inAt.toMillis()>18*3600000)miss++;
-      return r?k+" "+hm(r.inAt)+"-"+hm(r.outAt):k;
+      return r?k+" "+(r.shift==="day"?"D ":"N ")+hm(r.inAt)+"-"+hm(r.outAt):k;
     });
-    rows.push([s.name,s.phone,s.shift,...cells,n.P+n.L,n.L,n.A,miss]);
+    rows.push([s.name,s.phone,...cells,n.P+n.L,n.L,n.A,miss,day,night]);
   }
   const a=document.createElement("a");
   a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(q).join(",")).join("\r\n")],{type:"text/csv"}));
