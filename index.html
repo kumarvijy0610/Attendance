@@ -15,6 +15,9 @@ button.alt{background:#4b5563}
 .row button{width:auto;padding:6px 10px;font-size:14px}
 .P{color:#15803d}.L{color:#b45309}.A{color:#b91c1c}
 [hidden]{display:none}
+#cam{position:fixed;inset:0;background:#000;padding:16px;z-index:9;overflow:auto}
+#cam video{width:100%;max-height:70vh;transform:scaleX(-1)}
+.ph{width:100%;border-radius:8px;margin:6px 0}
 #msg{position:sticky;top:0;background:#fef3c7;padding:10px;border-radius:8px}
 </style></head><body><main>
 <h1>MLUJ MCD PARKING</h1>
@@ -35,6 +38,9 @@ button.alt{background:#4b5563}
 <section id="adminView" hidden>
   <div class="card"><h2>Today</h2><p id="summary"></p><div id="today"></div>
     <button class="alt" id="refresh">Refresh</button></div>
+  <div class="card"><h2>Selfies</h2>
+    <input id="day" type="date"><button id="showDay">Show selfies</button><div id="photos"></div>
+    <button class="alt" id="clean">Delete selfies older than 60 days</button></div>
   <div class="card"><h2>Monthly report</h2>
     <input id="month" type="month"><button id="csv">Download Excel (CSV)</button></div>
   <div class="card"><h2>Add staff</h2>
@@ -50,11 +56,13 @@ button.alt{background:#4b5563}
 </section>
 
 <button class="alt" id="logout" hidden>Logout</button>
+<div id="cam" hidden><video id="video" playsinline muted autoplay></video>
+  <button id="snap">Take selfie</button><button class="alt" id="cancel">Cancel</button></div>
 </main>
 <script type="module">
 import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {getAuth,signInWithEmailAndPassword,createUserWithEmailAndPassword,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {getFirestore,doc,getDoc,getDocs,setDoc,updateDoc,collection,query,where,limit,writeBatch,serverTimestamp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import {firebaseConfig,ADMIN_EMAIL} from "./firebase-config.js";
 
 const app=initializeApp(firebaseConfig), auth=getAuth(app), db=getFirestore(app);
@@ -87,7 +95,7 @@ async function atSite(){
   const d=metres({lat:c.latitude,lng:c.longitude},s);
   if(c.accuracy>150)throw new Error("GPS signal is weak. Move to open sky and retry");
   if(d>s.radius)throw new Error("You are "+d+" m away from the parking site");
-  return d;
+  return {d,lat:c.latitude,lng:c.longitude,acc:Math.round(c.accuracy)};
 }
 
 let me,uid,open;
@@ -103,16 +111,47 @@ async function loadStaff(){
   $("inBtn").hidden=!!cur||!!open;
   $("outBtn").hidden=!open;
 }
-$("inBtn").onclick=run(async()=>{
-  const dist=await atSite(), date=shiftDate(Date.now(),me.shift);
-  await setDoc(doc(db,"attendance",uid+"_"+date),{uid,date,shift:me.shift,inAt:serverTimestamp(),inDist:dist});
-  await loadStaff();
-});
-$("outBtn").onclick=run(async()=>{
-  const outDist=await atSite();
-  await updateDoc(doc(db,"attendance",uid+"_"+open.date),{outAt:serverTimestamp(),outDist});
-  await loadStaff();
-});
+// Live camera only, so an old photo cannot be picked from the gallery
+async function selfie(type,g){
+  let stream;
+  try{stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"},audio:false})}
+  catch(e){throw new Error("Allow camera access and try again")}
+  const v=$("video");
+  v.srcObject=stream;$("cam").hidden=false;
+  try{
+    await v.play();
+    return await new Promise((ok,no)=>{
+      $("cancel").onclick=()=>no(new Error("Selfie cancelled. Attendance not saved"));
+      $("snap").onclick=()=>{
+        if(!v.videoWidth)return;
+        const c=document.createElement("canvas"), w=480, h=Math.round(w*v.videoHeight/v.videoWidth);
+        c.width=w;c.height=h;
+        const x=c.getContext("2d");x.drawImage(v,0,0,w,h);
+        const t=new Date(Date.now()+IST).toISOString();
+        const lines=[me.name+" - "+type,t.slice(0,10)+" "+t.slice(11,19)+" IST",
+          "GPS "+g.lat.toFixed(6)+", "+g.lng.toFixed(6),g.d+" m from site (accuracy "+g.acc+" m)"];
+        x.fillStyle="rgba(0,0,0,.6)";x.fillRect(0,h-92,w,92);
+        x.fillStyle="#fff";x.font="17px sans-serif";
+        lines.forEach((l,i)=>x.fillText(l,10,h-70+i*21,w-20));
+        ok(c.toDataURL("image/jpeg",0.6));
+      };
+    });
+  }finally{stream.getTracks().forEach(t=>t.stop());v.srcObject=null;$("cam").hidden=true}
+}
+async function punch(type){
+  await atSite();
+  const img=await selfie(type==="in"?"CHECK IN":"CHECK OUT",await atSite());
+  const g=await atSite();
+  const date=type==="in"?shiftDate(Date.now(),me.shift):open.date, id=uid+"_"+date;
+  const batch=writeBatch(db);
+  if(type==="in")batch.set(doc(db,"attendance",id),{uid,date,shift:me.shift,inAt:serverTimestamp(),inDist:g.d});
+  else batch.update(doc(db,"attendance",id),{outAt:serverTimestamp(),outDist:g.d});
+  batch.set(doc(db,"selfies",id+"_"+type),{uid,date,type,img,lat:g.lat,lng:g.lng,acc:g.acc,at:serverTimestamp()});
+  await batch.commit();
+  await loadStaff();say(type==="in"?"Checked in":"Checked out");
+}
+$("inBtn").onclick=run(()=>punch("in"));
+$("outBtn").onclick=run(()=>punch("out"));
 
 const allStaff=async()=>(await getDocs(collection(db,"staff"))).docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>a.name.localeCompare(b.name));
 const records=async(from,to)=>{
@@ -152,6 +191,41 @@ $("setSite").onclick=run(async()=>{
   const c=await position();
   await setDoc(doc(db,"settings","site"),{lat:c.latitude,lng:c.longitude,radius:Number($("radius").value)||100});
   await loadAdmin();say("Location saved");
+});
+async function showPhoto(box,id){
+  const p=(await getDoc(doc(db,"selfies",id))).data();
+  box.textContent="";
+  if(!p){box.textContent="No selfie";return}
+  const i=new Image();i.src=p.img;i.className="ph";
+  const t=document.createElement("small");t.textContent="Server time "+hm(p.at)+" · ";
+  const a=document.createElement("a");a.textContent="Open in map";a.target="_blank";
+  a.href="https://maps.google.com/?q="+Number(p.lat)+","+Number(p.lng);
+  box.append(i,t,a);
+}
+$("showDay").onclick=run(async()=>{
+  const d=$("day").value, staff=await allStaff(), recs=await records(d,d);
+  $("photos").textContent="";
+  for(const s of staff){
+    const r=recs.get(s.id+"_"+d);if(!r)continue;
+    const box=document.createElement("div"), w=document.createElement("span");
+    for(const type of r.outAt?["in","out"]:["in"]){
+      const b=document.createElement("button");b.textContent=type==="in"?"In "+hm(r.inAt):"Out "+hm(r.outAt);
+      b.onclick=run(()=>showPhoto(box,s.id+"_"+d+"_"+type));
+      w.append(b," ");
+    }
+    line($("photos"),s.name,"",w);$("photos").append(box);
+  }
+  if(!$("photos").firstChild)$("photos").textContent="No attendance on this date";
+});
+$("clean").onclick=run(async()=>{
+  if(!confirm("Permanently delete selfies older than 60 days?"))return;
+  const old=query(collection(db,"selfies"),where("date","<",ymd(Date.now()-60*DAY)),limit(100));
+  let n=0;
+  for(;;){
+    const s=await getDocs(old);if(s.empty)break;
+    const batch=writeBatch(db);s.docs.forEach(d=>batch.delete(d.ref));await batch.commit();n+=s.size;
+  }
+  say(n+" old selfies deleted");
 });
 $("add").onclick=run(async()=>{
   const name=$("nName").value.trim(), phone=$("nPhone").value.trim(), pin=$("nPin").value.trim();
@@ -194,7 +268,7 @@ onAuthStateChanged(auth,u=>run(async()=>{
   $("login").hidden=!!u;$("logout").hidden=!u;$("staffView").hidden=$("adminView").hidden=true;
   if(!u)return;
   uid=u.uid;
-  if(u.email===ADMIN_EMAIL){$("month").value=ymd(Date.now()).slice(0,7);$("adminView").hidden=false;await loadAdmin();return}
+  if(u.email===ADMIN_EMAIL){$("month").value=ymd(Date.now()).slice(0,7);$("day").value=ymd(Date.now());$("adminView").hidden=false;await loadAdmin();return}
   me=(await getDoc(doc(db,"staff",uid))).data();
   if(!me||!me.active){await signOut(auth);throw new Error("Account not active. Contact admin")}
   $("staffView").hidden=false;await loadStaff();
