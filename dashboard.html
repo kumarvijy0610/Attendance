@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>MLUG MCD Parking Dashboard</title>
+<style>
+:root{--bg:#0b1020;--card:#141b30;--line:#26304d;--text:#eef1f8;--mute:#98a3bf;--gold:#e6b85c;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:radial-gradient(900px 500px at 80% -10%,#1d2850,var(--bg));background-color:var(--bg);color:var(--text);min-height:100vh}
+[hidden]{display:none!important}
+.wrap{max-width:1000px;margin:auto;padding:16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+h1{font-size:18px;letter-spacing:.08em;margin:0;color:var(--gold)}
+h2{font-size:15px;margin:0 0 10px}
+small,.mute{color:var(--mute)}
+nav{display:flex;gap:6px;overflow-x:auto;padding:14px 0}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);background:#0f1528;color:var(--text);padding:10px 12px;font-size:16px}
+button{cursor:pointer;white-space:nowrap}
+button.main{background:var(--gold);border-color:var(--gold);color:#1a1405;font-weight:700}
+nav button.on{border-color:var(--gold);color:var(--gold)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:12px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+.kpis .card{margin:0}.kpis b{display:block;font-size:26px;margin-top:4px}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.row{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding:10px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}.acts{display:flex;gap:6px;flex-wrap:wrap}.acts button,.acts a{font-size:14px;padding:6px 10px}
+a.btn{color:var(--ok);border:1px solid var(--line);border-radius:10px;text-decoration:none}
+.tag{font-size:12px;border:1px solid currentColor;border-radius:99px;padding:2px 8px;margin-left:6px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.bars{display:flex;align-items:flex-end;gap:10px;height:170px}
+.bars div{flex:1;text-align:center;font-size:12px;color:var(--mute);display:flex;flex-direction:column;justify-content:flex-end;height:100%}
+.bars i{display:block;background:linear-gradient(var(--gold),#8a6a2a);border-radius:6px 6px 0 0;margin:4px 0;min-height:2px}
+.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:13px;width:100%}
+td,th{border:1px solid var(--line);padding:5px 7px;text-align:center;white-space:nowrap}
+td:first-child,th:first-child{position:sticky;left:0;background:var(--card);text-align:left}
+#msg{background:#3a2f12;border-radius:10px;padding:10px;position:sticky;top:6px;z-index:2}
+#login{max-width:380px;margin:12vh auto}#login input,#login button{width:100%;margin-top:8px}
+</style></head><body><div class="wrap">
+<header><div><h1>MLUG MCD PARKING</h1><small id="today"></small></div><button id="logout" hidden>Logout</button></header>
+<p id="msg" hidden></p>
+
+<form id="login" class="card" hidden><h2>Admin login</h2>
+<input id="user" placeholder="Admin email" autocomplete="username">
+<input id="pin" type="password" placeholder="PIN" autocomplete="current-password">
+<button class="main">Sign in</button></form>
+
+<div id="app" hidden>
+<nav id="nav"></nav>
+
+<section data-tab="Overview"><div class="kpis" id="kpis"></div>
+<div class="card"><h2>Vehicles on monthly pass, last 6 months</h2><div class="bars" id="bars"></div></div>
+<div class="card"><h2>Staff today</h2><div id="present"></div></div></section>
+
+<section data-tab="Vehicles">
+<form class="card" id="passForm"><h2 id="formTitle">New monthly pass</h2><div class="form">
+<input name="vehicle" placeholder="Vehicle number" required>
+<input name="owner" placeholder="Owner name" required>
+<input name="phone" placeholder="10-digit mobile" inputmode="numeric" pattern="\d{10}" required>
+<select name="type"><option>Car</option><option>Two-wheeler</option><option>Other</option></select>
+<label><small>Valid from</small><br><input name="start" type="date" required></label>
+<label><small>Valid till</small><br><input name="end" type="date" required></label>
+<input name="amount" type="number" min="0" placeholder="Amount ₹">
+<label><input name="consent" type="checkbox"> Owner agreed to WhatsApp reminders</label></div>
+<p class="acts"><button class="main">Save pass</button><button type="reset">Clear</button></p></form>
+<div class="card"><h2>Passes</h2>
+<div class="form"><input id="search" placeholder="Search number, name or mobile"><input id="month" type="month"></div>
+<p class="acts"><button id="exportBtn">Download CSV</button><button id="importBtn">Import register CSV</button><input id="importFile" type="file" accept=".csv" hidden></p><div id="passes"></div></div></section>
+
+<section data-tab="Reminders"><div class="card"><h2>Expiring within 7 days, or expired in the last 30</h2>
+<p class="mute">The daily job messages owners who agreed. The WhatsApp button lets you send one yourself.</p><div id="due"></div></div></section>
+
+<section data-tab="Staff">
+<form class="card" id="staffForm" hidden><h2 id="staffTitle"></h2><div class="form">
+<input name="designation" placeholder="Designation"><input name="address" placeholder="Address">
+<input name="emergency" placeholder="Emergency contact"></div><p><button class="main">Save details</button></p></form>
+<div class="card"><h2>Staff details</h2><p class="mute">Add or disable staff in the attendance portal.</p><div id="staff"></div></div></section>
+
+<section data-tab="Attendance"><div class="card"><h2>Monthly attendance</h2>
+<input id="attMonth" type="month"><p class="mute">P present · L late · A absent · D day · N night</p><div class="scroll" id="att"></div></div></section>
+</div></div>
+
+<script type="module">
+const $=id=>document.getElementById(id);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>{$("msg").textContent=t;$("msg").hidden=!t};
+const safe=fn=>async(...a)=>{try{say("");await fn(...a)}catch(e){say(e.message)}};
+const DEMO=new URLSearchParams(location.search).has("demo");
+
+// India time, same attendance rules as the portal
+const IST=330*60000, DAY=86400000, GRACE=30;
+const ymd=ms=>new Date(ms+IST).toISOString().slice(0,10);
+const today=()=>ymd(Date.now());
+const nice=d=>new Date(d+"T00:00:00Z").toLocaleDateString("en-IN",{day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
+const daysLeft=d=>Math.round((Date.parse(d)-Date.parse(today()))/DAY);
+const startMs=(d,sh)=>Date.parse(d+(sh==="day"?"T08:00:00+05:30":"T20:00:00+05:30"));
+const shiftAt=ms=>{const h=new Date(ms+IST).getUTCHours();return h>=5&&h<17?"day":"night"};
+const shiftDate=(ms,sh)=>ymd(sh==="night"&&new Date(ms+IST).getUTCHours()<14?ms-DAY:ms);
+const valid=r=>r.inAt&&shiftAt(r.inAt.toMillis())===r.shift&&shiftDate(r.inAt.toMillis(),r.shift)===r.date;
+const mark=(r,d,sh)=>{const late=startMs(d,sh)+GRACE*60000;if(r)return r.inAt.toMillis()>=late+60000?"L":"P";return Date.now()>late?"A":""};
+const monthEnd=m=>{const [y,n]=m.split("-").map(Number);return m+"-"+String(new Date(Date.UTC(y,n,0)).getUTCDate()).padStart(2,"0")};
+
+let api, staff=[], passes=[], editing=null, editStaff=null;
+
+async function firebaseApi(){
+  const v="https://www.gstatic.com/firebasejs/10.12.2/";
+  const [a,au,fs,cfg]=await Promise.all([import(v+"firebase-app.js"),import(v+"firebase-auth.js"),import(v+"firebase-firestore.js"),import("./firebase-config.js")]);
+  const app=a.initializeApp(cfg.firebaseConfig), auth=au.getAuth(app), db=fs.getFirestore(app);
+  const all=async n=>(await fs.getDocs(fs.collection(db,n))).docs.map(d=>({id:d.id,...d.data()}));
+  return {all,
+    attendance:async(from,to)=>(await fs.getDocs(fs.query(fs.collection(db,"attendance"),fs.where("date",">=",from),fs.where("date","<=",to)))).docs.map(d=>d.data()),
+    add:(n,d)=>fs.addDoc(fs.collection(db,n),d),
+    update:(n,id,d)=>fs.updateDoc(fs.doc(db,n,id),d),
+    remove:(n,id)=>fs.deleteDoc(fs.doc(db,n,id)),
+    login:(u,p)=>au.signInWithEmailAndPassword(auth,u,p),
+    logout:()=>au.signOut(auth),
+    watch:cb=>au.onAuthStateChanged(auth,u=>cb(u,u&&u.email===cfg.ADMIN_EMAIL))};
+}
+// Sample data, only for ?demo
+function demoApi(){
+  const d=n=>ymd(Date.now()+n*DAY);
+  const data={staff:["Ramesh Kumar","Sunil Yadav","Amit Singh"].map((name,i)=>({id:"s"+i,name,phone:"900000000"+i,active:true,joined:"2026-01-01",designation:"Attendant"})),
+    passes:[3,0,18,-4,25,6,12].map((n,i)=>({id:"p"+i,vehicle:"DL01AB"+(1000+i),owner:"Sample Owner "+(i+1),phone:"980000000"+i,type:"Car",start:d(n-30),end:d(n),amount:1500,consent:i!==5}))};
+  return {all:async n=>data[n].map(x=>({...x})),
+    attendance:async(from,to)=>{const out=[];for(let i=0;i<20;i++){const date=d(-i);if(date<from||date>to)continue;
+      data.staff.forEach((s,j)=>{if((i+j)%7===3)return;const ms=startMs(date,"day")+((i+j)%5===0?50:5)*60000;if(ms<Date.now())out.push({uid:s.id,date,shift:"day",inAt:{toMillis:()=>ms}})})}return out},
+    add:async(n,x)=>data[n].push({id:"n"+Date.now()+Math.random(),...x}),
+    update:async(n,id,x)=>Object.assign(data[n].find(r=>r.id===id),x),
+    remove:async(n,id)=>data[n].splice(data[n].findIndex(r=>r.id===id),1),
+    logout:()=>location.reload(),watch:cb=>cb({},true)};
+}
+
+// A pass is "renewed" when the same vehicle has a later one
+const renewed=p=>passes.some(q=>q.vehicle===p.vehicle&&q.end>p.end);
+const status=p=>{const n=daysLeft(p.end);
+  if(p.start>today())return ["ok","Upcoming"];
+  if(n<0)return renewed(p)?["mute","Old"]:["bad","Expired"];
+  return n<=7&&!renewed(p)?["warn",n?n+" days left":"Ends today"]:["ok","Active"]};
+const waLink=p=>"https://wa.me/91"+p.phone+"?text="+encodeURIComponent("Dear "+p.owner+", your monthly parking pass for "+p.vehicle+(daysLeft(p.end)<0?" expired on ":" expires on ")+nice(p.end)+". Please renew it. - MLUG MCD PARKING");
+const vehiclesIn=m=>new Set(passes.filter(p=>p.start<=monthEnd(m)&&p.end>=m+"-01").map(p=>p.vehicle)).size;
+const row=p=>{const [c,t]=status(p);return `<div class="row"><div><b>${esc(p.vehicle)}</b><span class="tag ${c}">${t}</span><br><small>${esc(p.owner)} · ${esc(p.phone)} · till ${nice(p.end)}${p.amount?" · ₹"+esc(p.amount):""}${p.consent?"":" · no auto reminder"}</small></div>
+<div class="acts"><a class="btn" target="_blank" rel="noopener" href="${esc(waLink(p))}">WhatsApp</a><button data-renew="${esc(p.id)}">Renew</button><button data-edit="${esc(p.id)}">Edit</button><button data-del="${esc(p.id)}">Delete</button></div></div>`};
+const empty=t=>`<p class="mute">${t}</p>`;
+
+function renderPasses(){
+  const q=$("search").value.trim().toLowerCase(), m=$("month").value;
+  const list=passes.filter(p=>(!m||(p.start<=monthEnd(m)&&p.end>=m+"-01"))&&[p.vehicle,p.owner,p.phone].join(" ").toLowerCase().includes(q)).sort((a,b)=>a.end.localeCompare(b.end));
+  $("passes").innerHTML=(m?`<p><b>${vehiclesIn(m)}</b> vehicles this month</p>`:"")+(list.map(row).join("")||empty("No passes found."));
+  return list;
+}
+async function render(){
+  [staff,passes]=await Promise.all([api.all("staff"),api.all("passes").catch(e=>{say("Pass records are blocked. Add the Firestore rule from the setup guide.");return []})]);
+  staff.sort((a,b)=>a.name.localeCompare(b.name));
+  const live=passes.filter(p=>p.start<=today()&&p.end>=today());
+  const due=passes.filter(p=>!renewed(p)&&daysLeft(p.end)<=7&&daysLeft(p.end)>=-30).sort((a,b)=>a.end.localeCompare(b.end));
+  const duty=ymd(Date.now()-5*3600000);
+  const recs=(await api.attendance(duty,duty)).filter(valid);
+  const active=staff.filter(s=>s.active), here=new Set(recs.map(r=>r.uid));
+  const month=today().slice(0,7);
+  const kpi=(l,v,c="")=>`<div class="card"><small>${l}</small><b class="${c}">${v}</b></div>`;
+  $("kpis").innerHTML=kpi("Staff checked in",active.filter(s=>here.has(s.id)).length+" / "+active.length)+
+    kpi("Active passes",new Set(live.map(p=>p.vehicle)).size)+
+    kpi("Expiring in 7 days",due.filter(p=>daysLeft(p.end)>=0).length,"warn")+
+    kpi("Expired, not renewed",due.filter(p=>daysLeft(p.end)<0).length,"bad")+
+    kpi("Passes starting this month",passes.filter(p=>p.start.startsWith(month)).length)+
+    kpi("Their value","₹"+passes.filter(p=>p.start.startsWith(month)).reduce((t,p)=>t+(Number(p.amount)||0),0).toLocaleString("en-IN"));
+  const [y,mo]=month.split("-").map(Number);
+  const months=[5,4,3,2,1,0].map(i=>new Date(Date.UTC(y,mo-1-i,1)).toISOString().slice(0,7));
+  const counts=months.map(vehiclesIn), max=Math.max(1,...counts);
+  $("bars").innerHTML=months.map((m,i)=>`<div><span>${counts[i]}</span><i style="height:${counts[i]/max*75}%"></i>${new Date(m+"-01").toLocaleString("en-IN",{month:"short"})}</div>`).join("");
+  $("present").innerHTML=active.map(s=>`<div class="row"><span>${esc(s.name)}</span><span class="${here.has(s.id)?"ok":"mute"}">${here.has(s.id)?"Checked in":"Not checked in"}</span></div>`).join("")||empty("No active staff.");
+  $("due").innerHTML=due.map(row).join("")||empty("Nothing due.");
+  $("staff").innerHTML=staff.map(s=>`<div class="row"><div><b>${esc(s.name)}</b><span class="tag ${s.active?"ok":"bad"}">${s.active?"Active":"Disabled"}</span><br><small>${esc([s.phone,s.designation,s.address,s.emergency&&"Emergency "+s.emergency,s.joined&&"Joined "+nice(s.joined)].filter(Boolean).join(" · "))}</small></div><div class="acts"><button data-staff="${esc(s.id)}">Edit details</button></div></div>`).join("")||empty("No staff yet.");
+  renderPasses();await renderAttendance();
+}
+async function renderAttendance(){
+  const m=$("attMonth").value;if(!m)return;
+  const recs=(await api.attendance(m+"-01",monthEnd(m))).filter(valid);
+  const by=new Map(recs.map(r=>[r.uid+r.date+r.shift,r]));
+  const dates=Array.from({length:Number(monthEnd(m).slice(8))},(_,i)=>m+"-"+String(i+1).padStart(2,"0"));
+  $("att").innerHTML="<table><tr><th>Name</th>"+dates.map(d=>`<th>${Number(d.slice(8))}</th>`).join("")+"<th>Duties</th><th>Late</th><th>Absent</th></tr>"+
+    staff.map(s=>{let duties=0,late=0,absent=0;
+      const cells=dates.map(d=>{
+        const rs=["day","night"].map(sh=>by.get(s.id+d+sh)).filter(Boolean);
+        if(!rs.length){if(!s.active||d<s.joined)return "<td></td>";const k=mark(null,d,"night");if(k)absent++;return `<td class="bad">${k}</td>`}
+        return "<td>"+rs.map(r=>{duties++;const k=mark(r,d,r.shift);if(k==="L")late++;return `<span class="${k==="L"?"warn":"ok"}">${k}${r.shift==="day"?"D":"N"}</span>`}).join(" ")+"</td>"}).join("");
+      return `<tr><td>${esc(s.name)}</td>${cells}<td>${duties}</td><td>${late}</td><td>${absent}</td></tr>`}).join("")+"</table>";
+}
+
+const tabs=["Overview","Vehicles","Reminders","Staff","Attendance"];
+function show(t){document.querySelectorAll("[data-tab]").forEach(s=>s.hidden=s.dataset.tab!==t);
+  [...$("nav").children].forEach(b=>b.classList.toggle("on",b.textContent===t))}
+tabs.forEach(t=>{const b=document.createElement("button");b.textContent=t;b.onclick=()=>show(t);$("nav").append(b)});
+
+const form=$("passForm");
+form.onsubmit=safe(async e=>{e.preventDefault();
+  const x=Object.fromEntries(new FormData(form));
+  x.vehicle=x.vehicle.toUpperCase().replace(/[^A-Z0-9]/g,"");x.owner=x.owner.trim();x.amount=Number(x.amount)||0;x.consent=form.consent.checked;
+  if(!x.vehicle||x.end<x.start)throw new Error("Check the vehicle number and dates");
+  if(editing)await api.update("passes",editing,x);else await api.add("passes",x);
+  form.reset();await render();say("Pass saved");
+});
+form.onreset=()=>{editing=null;$("formTitle").textContent="New monthly pass"};
+document.addEventListener("click",safe(async e=>{
+  const d=e.target.dataset||{};
+  if(d.del){if(!confirm("Delete this pass?"))return;await api.remove("passes",d.del);return render()}
+  if(d.edit||d.renew){
+    const p=passes.find(p=>p.id===(d.edit||d.renew));
+    form.reset();show("Vehicles");
+    for(const k of ["vehicle","owner","phone","type","start","end","amount"])form[k].value=p[k]??"";
+    form.consent.checked=!!p.consent;
+    if(d.edit){editing=p.id;$("formTitle").textContent="Edit pass"}
+    else{const from=Math.max(Date.parse(p.end)+DAY,Date.parse(today()));
+      form.start.value=new Date(from).toISOString().slice(0,10);
+      const end=new Date(from);end.setUTCMonth(end.getUTCMonth()+1);end.setUTCDate(end.getUTCDate()-1);
+      form.end.value=end.toISOString().slice(0,10);$("formTitle").textContent="Renew pass"}
+    form.scrollIntoView();
+  }
+  if(d.staff){const s=staff.find(s=>s.id===d.staff);editStaff=s.id;const f=$("staffForm");f.hidden=false;
+    $("staffTitle").textContent=s.name;for(const k of ["designation","address","emergency"])f[k].value=s[k]||"";f.scrollIntoView()}
+}));
+$("staffForm").onsubmit=safe(async e=>{e.preventDefault();
+  await api.update("staff",editStaff,Object.fromEntries(new FormData(e.target)));e.target.hidden=true;await render();say("Details saved")});
+$("search").oninput=$("month").onchange=()=>renderPasses();
+$("attMonth").onchange=safe(renderAttendance);
+$("exportBtn").onclick=()=>{
+  const q=v=>'"'+String(v??"").replace(/"/g,'""').replace(/^[=+\-@]/,"'$&")+'"';
+  const rows=[["Vehicle","Owner","Mobile","Type","From","Till","Amount"],...renderPasses().map(p=>[p.vehicle,p.owner,p.phone,p.type,p.start,p.end,p.amount])];
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob(["\ufeff"+rows.map(r=>r.map(q).join(",")).join("\r\n")],{type:"text/csv"}));a.download="passes.csv";a.click();
+};
+
+function parseCsv(t){const rows=[[]];let c="",q=false;t=t.replace(/^\ufeff/,"");
+  for(let i=0;i<t.length;i++){const ch=t[i];
+    if(q){if(ch!=='"')c+=ch;else if(t[i+1]==='"'){c+='"';i++}else q=false}
+    else if(ch==='"')q=true;else if(ch===","){rows.at(-1).push(c);c=""}
+    else if(ch==="\n"){rows.at(-1).push(c);c="";rows.push([])}else if(ch!=="\r")c+=ch}
+  rows.at(-1).push(c);return rows.filter(r=>r.some(x=>x.trim()))}
+// Columns: Vehicle, Owner, Mobile, Type, From, Till, Amount, Consent (yes/no). Dates YYYY-MM-DD or DD/MM/YYYY
+const isoDate=v=>{const m=v.trim().match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+  const d=m?`${m[3]}-${m[2].padStart(2,"0")}-${m[1].padStart(2,"0")}`:v.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d?d:""};
+$("importBtn").onclick=()=>$("importFile").click();
+$("importFile").onchange=safe(async e=>{
+  const file=e.target.files[0];if(!file)return;
+  const rows=parseCsv(await file.text()).slice(1), good=[], bad=[];
+  const seen=new Set(passes.map(p=>p.vehicle+p.end));
+  rows.forEach((r,i)=>{const [v="",owner="",ph="",type="",from="",till="",amount="",consent=""]=r.map(x=>x.trim());
+    const x={vehicle:v.toUpperCase().replace(/[^A-Z0-9]/g,""),owner,phone:ph.replace(/\D/g,"").slice(-10),type:type||"Car",start:isoDate(from),end:isoDate(till),amount:Number(amount.replace(/[^\d.]/g,""))||0,consent:/^y/i.test(consent)};
+    if(!x.vehicle||!owner||x.phone.length!==10||!x.start||!x.end||x.end<x.start)bad.push(i+2);
+    else if(!seen.has(x.vehicle+x.end)){seen.add(x.vehicle+x.end);good.push(x)}});
+  e.target.value="";
+  if(!confirm(`Import ${good.length} passes? ${bad.length} rows have problems.`))return;
+  for(const x of good)await api.add("passes",x);
+  await render();say(`Imported ${good.length}.`+(bad.length?" Fix these rows: "+bad.join(", "):""));
+});
+
+safe(async()=>{
+  $("today").textContent=nice(today())+(DEMO?" · SAMPLE DATA":"");
+  $("attMonth").value=today().slice(0,7);show("Overview");
+  api=DEMO?demoApi():await firebaseApi();
+  $("logout").onclick=()=>api.logout();
+  $("login").onsubmit=safe(async e=>{e.preventDefault();await api.login($("user").value.trim(),$("pin").value)});
+  api.watch(safe(async(u,admin)=>{
+    $("login").hidden=!!u;$("logout").hidden=!u;$("app").hidden=!admin;
+    if(u&&!admin){await api.logout();say("Only the admin can open this dashboard");return}
+    if(admin)await render();
+  }));
+})();
+</script></body></html>
