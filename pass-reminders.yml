@@ -1,0 +1,26 @@
+name: Pass expiry reminders
+on:
+  schedule:
+    - cron: "30 4 * * *"   # 10:00 AM India time
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Test only (count, do not send)"
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node reminders.mjs
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          WHATSAPP_TOKEN: ${{ secrets.WHATSAPP_TOKEN }}
+          WHATSAPP_PHONE_ID: ${{ secrets.WHATSAPP_PHONE_ID }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
